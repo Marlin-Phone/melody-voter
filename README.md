@@ -15,7 +15,7 @@
 | 🛑 达标自动停止 | 本期积分 ≥ 达标线（默认 320，`target_points` 可调）后自动停刷，防超额触发风控；新结算期平台清零后**自动恢复**（`stop_at_target` 可关） |
 | 👥 多账号支持 | `accounts` 数组，账号间随机间隔防关联 |
 | 📊 积分账本 + 达标提醒 | 按官方评分表估算距达标线还差几首几分（满日 43 分 = 基础 8 + 额外 15 + 乐评 20，2026-11-14 逐首实测确认） |
-| 📱 扫码登录工具 | 本机二维码登录，自动写回本地 Cookie（仅本机/家庭网络可用，服务器会被风控拦截） |
+| 🍪 网页端获取 Cookie | 登录 music.163.com 后从 DevTools 复制 MUSIC_U / __csrf 写入配置（不提供扫码登录：网易扫码接口已触发风控 8821/-462） |
 | 🔔 TG Bot 通知 | 每日报告（含平台实际积分）/ Cookie 失效 / 运行异常 / 失败兜底告警（GitHub Secrets 注入），邮件通道可选保留 |
 
 ## 目录结构
@@ -25,11 +25,9 @@ melody-voter/
 ├── main.py               # 入口（执行 / --report 报告）
 ├── requirements.txt
 ├── tools/
-│   └── login.py          # 扫码登录，自动写回 Cookie
+│   └── simulate_pacing.py # 离线模拟日志（喂 human-or-bot 检测器）
 ├── config/
 │   └── setting.example.json
-├── .github/workflows/
-│   └── daily.yml         # 每日 09:00（北京时间）定时 + 账本缓存 + TG 通知
 ├── data/                 # 运行时生成（日志/账本，已 gitignore）
 └── src/
     ├── signer.py         # weapi 加密 + ScoreEngine 评分引擎 + 乐评预检
@@ -49,11 +47,8 @@ melody-voter/
    ```bash
    cp config/setting.example.json config/setting.json
    ```
-3. 获取 Cookie（任选其一）：
-   - **推荐扫码（须在家庭/住宅网络执行）**：`python tools/login.py --account main`，手机 App 扫码后自动写入本地 `config/setting.json`
-     ⚠️ 扫码是**本机操作**，只在你自己电脑上执行；在服务器 / 云主机 / GitHub Actions 上扫会被网易云风控拦截（行为验证码 8821）
-     旧单账号格式（顶层直接放 Cookie 字段）首次运行 login.py 时会自动迁移进 `accounts` 数组，不会丢账号
-   - 手动：登录 music.163.com → F12 打开开发者工具 → Network 面板 → 刷新页面 → 点击任意一个请求（如 `api/nuser/account/get` 或页面首屏接口）→ 在 Request Headers 里找到 `Cookie:` 一长串 → 从中复制 `MUSIC_U=...` 和 `__csrf=...` 两个字段的值，填入 `config/setting.json`
+3. 获取 Cookie：登录 music.163.com → F12 打开开发者工具 → Network 面板 → 刷新页面 → 点击任意一个请求（如 `api/nuser/account/get` 或页面首屏接口）→ 在 Request Headers 里找到 `Cookie:` 一长串 → 从中复制 `MUSIC_U=...` 和 `__csrf=...` 两个字段的值，填入 `config/setting.json` 对应账号
+   ⚠️ 不提供扫码/密码登录：网易对扫码登录接口做了风控（8821 / -462「请切换其他登录方式或升级新版本再试」），网页端登录后复制 Cookie 是目前唯一稳定方式
 4. 运行：
    ```bash
    python main.py              # 执行今日任务
@@ -61,30 +56,19 @@ melody-voter/
    python main.py --account main   # 只跑指定账号
    ```
 
-## GitHub Actions 自动运行（推荐）
+## 定时自动运行（推荐：本机 cron）
 
-每天 09:00（北京时间）自动完成当日任务，无需本机常驻：
+> 2026-12-18 起 GitHub Actions 定时已关闭（仓库内已移除 `daily.yml`），改在本机 cron 运行——本机（尤其是住宅宽带出口）比 GitHub 托管 runner 的数据中心 IP 更接近真实用户，日志与账本也留在本地。
 
-> **Cookie 的两段式流程**：扫码只在你的本机做（写入本地 `config/setting.json`，该文件不会进 GitHub）；Actions 只消费仓库 Secret `SETTING_JSON_B64`，两者通过手动更新 Secret 衔接。
+示例 crontab（每天 09:00 本地时间）：
 
-1. 打开仓库 Settings → Secrets and variables → Actions → New repository secret
-2. 名称填 `SETTING_JSON_B64`，值填 base64 编码的 `config/setting.json`：
-   ```bash
-   base64 -w0 config/setting.json   # macOS/Linux
-   # Windows PowerShell: [Convert]::ToBase64String([IO.File]::ReadAllBytes("config\setting.json"))
-   ```
-3. （可选）配置 TG Bot 通知：再新增两个 Secrets——
-   - `TG_BOT_TOKEN`：任意 Telegram bot 的 token（@BotFather 创建）
-   - `TG_CHAT_ID`：接收通知的 chat ID
+```cron
+0 9 * * * cd /path/to/melody-voter && python3 main.py >> data/logs/cron.log 2>&1
+```
 
-   配置后每次运行结束会推 TG 消息（**平台实际积分** + 完成/失败数 + 结算期达标进度）；Cookie 失效、运行异常时推详细告警；workflow 其他环节失败时补发兜底告警。不配置则不打扰（本地跑同理：未设 `TG_BOT_TOKEN`/`TG_CHAT_ID` 环境变量时静默跳过）
-4. Actions 页可手动 Run workflow 测试；之后每天自动执行
-5. Cookie 约两周过期，失效后：
-   1. 在**你的电脑**（家庭网络）重新 `python tools/login.py` 扫码更新本地 `config/setting.json`
-   2. 重新执行上面的 base64 命令，把新值覆盖到 Secret `SETTING_JSON_B64`
-   3. 手动 Run workflow 验证（可看 Actions 日志确认 Cookie 有效）
-
-> **账本持久化**：结算期账本（`data/ledger/`）经 Actions cache 跨 run 持久化——每次 run 的 workspace 是全新的，不缓存的话每期累计只算当次。同日多次 dispatch 会因去重直接跳过，不会重复提交平台。
+- 通知：`config/setting.json` 的 `tg_bot_token` / `tg_chat_id`（或环境变量 `TG_BOT_TOKEN` / `TG_CHAT_ID`，环境变量优先）。若本机直连 `api.telegram.org` 不通，可设 `HTTPS_PROXY=http://127.0.0.1:7890` 并加 `NO_PROXY=music.163.com,interface.music.163.com,mp.music.163.com`——只让 Telegram 走代理，网易云请求保持直连。
+- 账本与日志都在本地 `data/`（`data/ledger/<name>.jsonl`、`data/logs/`），无需额外缓存。
+- Cookie 失效时日志/通知会提示：到浏览器登录 music.163.com → F12 复制 `MUSIC_U` / `__csrf` → 更新 `config/setting.json`。
 
 ## 配置项说明（config/setting.json）
 
@@ -93,8 +77,8 @@ melody-voter/
   "accounts": [                                     // 账号列表（多账号按数组依次运行，账号间自动随机间隔防关联）
     {
       "name": "main",            // 账号标识（账本/日志用，如 main / 小号）
-      "Cookie_MUSIC_U": "...",   // Cookie·MUSIC_U（登录凭证，扫码登录自动写入）
-      "Cookie___csrf": "...",    // Cookie·__csrf（反爬令牌，扫码登录自动写入）
+      "Cookie_MUSIC_U": "...",   // Cookie·MUSIC_U（登录凭证，网页端登录后 F12 复制）
+      "Cookie___csrf": "...",    // Cookie·__csrf（反爬令牌，网页端登录后 F12 复制）
       "wait_time_min": 15,       // 单次操作随机等待下限（秒）
       "wait_time_max": 20,       // 单次操作随机等待上限（秒）
       "score_weights": {"1": 10, "2": 10, "3": 15, "4": 25, "5": 40},
@@ -117,7 +101,7 @@ melody-voter/
 }
 ```
 
-> TG 通知的 bot token / chat ID **不写进本配置文件**，而是经 GitHub Actions Secrets（`TG_BOT_TOKEN` / `TG_CHAT_ID`）注入环境变量；本地运行时同样通过这两个环境变量开启。
+> TG 通知的 bot token / chat ID 可写在配置的 `tg_bot_token` / `tg_chat_id` 字段，也可用环境变量 `TG_BOT_TOKEN` / `TG_CHAT_ID`（环境变量优先；两者都未配置则静默跳过）。
 
 ## 评分规则与达标估算
 
@@ -140,7 +124,7 @@ melody-voter/
 - 本项目稳定收益 = **23 分/日**（基础 8 + 额外 15×1）+ 乐评留言 **至多 20 分/日**（预检流程已内置）；质量分与推荐渠道（公开发布笔记/乐评）未覆盖
 - ⚠️ 口径说明：TG 日报**默认只展示平台实计**（首行进度条 + 还差，唯一权威口径）；账本估算（按满日 **43 分/日** = 基础 8 + 额外 15 + 乐评 20，2026-11-14 逐首实测确认乐评记分：评论分池 20→0、实际积分 +43）仅 `--report` 自查时展示，避免与实计并排造成「还差」双口径混淆；**平台实际积分**（TG 报告首行）始终是最权威口径
 - **达标自动停止**：本期积分达到达标线（默认 320）后每日 run 自动跳过评分（TG 推「已达标，自动跳过」确认消息），防止超额刷分触发风控；新结算期平台积分清零后自动恢复，无需手动干预；`stop_at_target: false` 可关闭
-- 每次运行把「完成/失败」记入 `data/ledger/<name>.jsonl`（Actions 侧经 cache 跨 run 持久化）；`--report` 输出账本估算；**TG 每日报告首行是平台实际积分**（`src/points.py` 实时查询，最权威）
+- 每次运行把「完成/失败」记入 `data/ledger/<name>.jsonl`（本地文件持久化）；`--report` 输出账本估算；**TG 每日报告首行是平台实际积分**（`src/points.py` 实时查询，最权威）
 - ⚠️ 账本估算仅供参考；以平台实际积分为准（App「我的记录」或 TG 报告首行）
 
 ### 乐评（评论）记分流程
@@ -165,13 +149,13 @@ melody-voter/
 | `comment_prob` | `0.4` | 每首留评概率 |
 | `sync_yun_circle_prob` | `0.3` | 同步到云圈的概率 |
 
-播放流程：`PLAY_START → 等待（≈歌曲时长）→ PLAY_END → 1~4 秒后评分 → 两首歌之间的间隔 → 下一首`。基础 5 首也补上了这一步（此前只有额外任务发一次瞬时 `PLAY_END`）。
+播放流程：`等待（≈歌曲时长）→ PLAY_END → 1~4 秒后评分 → 两首歌之间的间隔 → 下一首`。基础 5 首也补上了这一步（此前只有额外任务发一次瞬时 `PLAY_END`）。⚠️ 2026-12-18 实测：`interact/report` 只接受 `PLAY_END`（`PLAY_START` 返回 code 400），因此等待放在上报之前。
 
 ⚠️ 2026-12-04 修正：第一版把间隔 sleep 放在评分之前（`PLAY_END → 空等 1.5~9 分钟 → 评分 → 1 秒后开下一首`），事件顺序与真人相反。间隔现在由 `tasks._pause_between_songs()` 产生，`signer.sign()` 保持零等待；`tests/test_rhythm_order.py` 锁死这个顺序。
 
 **实测**（`tools/simulate_pacing.py` 生成 23 天日志喂给检测器，5 个随机种子，2026-12-04 顺序修正后复测）：**6.9 ~ 22.4 分（低）**，原实现是 80.9。模拟器现在会写出 `PLAY_START/PLAY_END` 行（`--no-play` 可关），所以 C 组能真正测到顺序——实测 **0.0**（错误的写法会到 50+，见 `human-or-bot/samples/order_reversed`）。
 
-⚠️ 分数低**不等于安全**：`python-requests` 默认 UA（D 组 0.50）、Azure 数据中心出口、以及已经入库的历史行为，都不在代码能改的范围内。检测器只读日志时间戳，平台读的是服务端日志 + 账号历史 + IP/ASN。
+⚠️ 分数低**不等于安全**：`python-requests` 默认 UA（D 组 0.50）、出口 IP（数据中心 / 家宽）、以及已经入库的历史行为，都不在代码能改的范围内。检测器只读日志时间戳，平台读的是服务端日志 + 账号历史 + IP/ASN。
 
 ⚠️ 顺序修正**不会**让这个分数继续下降：检测器只读"评分完成"的时间戳，两个评分之间的事件间隔在改动前后总和相同（间隔从评分前挪到了两首歌之间）。它看不见 `PLAY_END → evaluate` 的相邻关系，而服务端看得见。
 
@@ -180,8 +164,8 @@ melody-voter/
 ## 日志与隐私
 
 - 默认**不打印**昵称、歌名、歌手：作品只显示为 `#作品id`，Cookie 只报「有效/无效」。
-- 本地排查需要可读性：`MELODY_LOG_TITLES=1 python main.py`（**不要在 Actions 里设**）。
-- public 仓库的 Actions 运行日志对所有人可见（默认保留 90 天），所以 `config/setting.json` 与 `data/` 永远不要提交或打包上传；分享前先 `git status` 确认只有代码。
+- 本地排查需要可读性：`MELODY_LOG_TITLES=1 python main.py`（不要在公开环境/公开日志里开启）。
+- 仓库是 public 的：历史 Actions 运行日志曾对所有人可见（2026-12-04 已删除全部旧日志、2026-12-18 起 Actions 已停用），但 `config/setting.json` 与 `data/` 永远不要提交或打包上传；分享前先 `git status` 确认只有代码。
 
 ## 风险提示
 
@@ -189,7 +173,7 @@ melody-voter/
 - **固定窗口随机 ≠ 拟人**：2026-12-03 审查时历史日志判为「高度疑似自动化」（80.9 分，间隔 σ=0.232、每天满 20 首、全年无休）。当前版本已按 `humanize` 改造，预估降至 9~17 分；但检测分下降**不等于安全**——出口 IP、播放时长、评论文本聚类是服务端一看就知道的事
 - 官方「音乐合伙人」规则将「通过自动化工具、脚本或其他非正式的技术手段进行刷分」明确列为恶意刷分行为（可能取消身份/回收奖励）；本项目仅供学习交流，**使用后果自负**
 - 被识别作弊会回收奖励 / 封号；建议控制频率、保持行为随机
-- Cookie 约两周过期，到期后重新 `python tools/login.py`
+- Cookie 约两周过期，到期后到网页端重新复制 `MUSIC_U` / `__csrf` 更新配置
 
 ## 致谢
 

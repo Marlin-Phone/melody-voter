@@ -77,10 +77,10 @@ def run_account(account: dict, debug: bool = False):
     if not ok:
         logger.error(f"[{name}] {msg}")
         notifier.send(
-            "melody-voter Cookie 失效，需重新扫码",
+            "melody-voter Cookie 失效，需重新获取",
             f"{name}: {msg}\n\n"
-            "请在本地运行 tools/login.py 扫码续命，\n"
-            "并更新 Actions secret SETTING_JSON_B64",
+            "请登录 music.163.com → F12 复制 MUSIC_U / __csrf，\n"
+            "写入 config/setting.json 对应账号",
         )
         return {"name": name, "error": msg}
 
