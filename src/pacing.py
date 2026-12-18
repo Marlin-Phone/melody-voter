@@ -30,8 +30,18 @@ DEFAULTS = {
     "long_pause_min": 180.0,
     "long_pause_max": 900.0,
     # 每日配额
+    # quota_mode:
+    #   "deadline"（默认）—— 按结算期「还差多少分 / 还剩几天」反推今天该评几首，
+    #                        保证到期末能摸到 target_points（推荐）
+    #   "random"            —— 旧的拟人随机：85% 落在 [daily_min, daily_max]，
+    #                          15% 只做 2~4 首
+    "quota_mode": "deadline",
     "daily_min": 5,
     "daily_max": 8,
+    # deadline 模式参数
+    "deadline_buffer": 1.05,  # 所需日均分 × buffer（留 5% 余量，略提前达标）
+    "deadline_max": 20,       # 每日上限（平台硬上限 20 首 = 基础 5 + 额外 15）
+    "deadline_jitter": 1,     # 首数 ±jitter 拟人抖动（0 = 精确计算值）
     # 出勤率：按 (账号, 日期) 做确定性抽样，保证同一天重跑结论一致
     "attend_rate": 0.82,
     # 播放时长（秒）：PLAY_START 与 PLAY_END 之间真实等待
@@ -78,17 +88,61 @@ class Pacing:
         return gap
 
     # ---------- 每日配额 ----------
-    def daily_quota(self) -> int:
+    def daily_quota(self, remaining_points=None, days_left=None) -> int:
         """今天打算评几首。
 
-        85% 概率落在 [daily_min, daily_max]；15% 概率"今天没心情"只做 2~4 首。
-        后者是真人晨昏线里最常见的样子——想起来才开，听两首就关。
+        `quota_mode="deadline"`（默认）：给了 remaining_points / days_left 时，
+        按结算期剩余积分和剩余天数（含今天）反推今天所需首数，保证期末能达标；
+        不传这两个参数时退化为 random 行为（兼容旧调用/测试）。
+
+        `quota_mode="random"`：85% 概率落在 [daily_min, daily_max]；15% 概率
+        "今天没心情"只做 2~4 首——真人晨昏线里最常见的样子。
+
+        积分模型（与 src/ledger.py 一致）：
+          - 前 5 首：每天共 8 分（1.6 分/首）
+          - 第 6~20 首：1 分/首
+          - 乐评：comment_prob 概率 +1 分/首（期望 p 分/首）
         """
         if not self.enabled:
             return 20
+        mode = str(self.cfg.get("quota_mode") or "deadline").lower()
+        if mode == "deadline" and remaining_points is not None and days_left:
+            return self._deadline_quota(float(remaining_points), int(days_left))
         if self.rng.random() < 0.15:
             return self.rng.randint(2, 4)
         return self.rng.randint(int(self.cfg["daily_min"]), int(self.cfg["daily_max"]))
+
+    def expected_points(self, songs: int) -> float:
+        """评 songs 首的期望积分（含乐评概率 comment_prob）。"""
+        d = max(0, int(songs))
+        p = min(max(float(self.cfg.get("comment_prob", 0.4)), 0.0), 1.0)
+        if d <= 5:
+            return (8.0 / 5.0 + p) * d
+        extra = max(0, min(d, 20) - 5)
+        return 8.0 + extra * 1.0 + p * min(d, 20)
+
+    def _deadline_quota(self, remaining_points: float, days_left: int) -> int:
+        """把「还差 X 分 / 剩 Y 天」换算成今日目标首数。
+
+        解方程 expected_points(d) / days == remaining / days（再乘 buffer）：
+        前 5 首区间 expected=(1.6+p)d；超过 5 首 expected=3 + (1+p)d。
+        """
+        days = max(1, int(days_left))
+        per_day = max(0.0, remaining_points) * float(self.cfg.get("deadline_buffer", 1.05)) / days
+        if per_day <= 0:
+            return 0
+        p = min(max(float(self.cfg.get("comment_prob", 0.4)), 0.0), 1.0)
+        base_rate = 8.0 / 5.0 + p
+        if per_day <= base_rate * 5:
+            q = math.ceil(per_day / base_rate)
+        else:
+            q = math.ceil((per_day - 3.0) / (1.0 + p))
+        cap = int(self.cfg.get("deadline_max", 20))
+        q = max(1, min(q, cap))
+        jitter = int(self.cfg.get("deadline_jitter", 1) or 0)
+        if jitter > 0 and q < cap:
+            q += self.rng.randint(-min(jitter, q - 1), min(jitter, cap - q))
+        return max(1, min(q, cap))
 
     # ---------- 出勤 ----------
     def should_run_today(self, name: str, today: Optional[date] = None) -> bool:

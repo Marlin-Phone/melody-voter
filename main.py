@@ -12,7 +12,7 @@ import os
 import random
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -99,13 +99,7 @@ def run_account(account: dict, debug: bool = False):
         )
         return {"name": name, "done": 0, "failed": 0, "skipped": "rest_day"}
 
-    # 每日目标（默认 5~8 首；15% 概率只做 2~4 首），替代原来的固定 5+15
-    quota = pacing.daily_quota()
-    config["_daily_quota"] = quota
-    logger.info(f"[{name}] 今日目标 {quota} 首（均值间隔 ≈{pacing.expected_interval():.0f}s）")
-
-    # 2. 达标自动停止：本期积分 ≥ 达标线 → 不评分（防超额刷分触发风控）。
-    #    新结算期平台清零后自动恢复，无需手动干预；积分查询失败时放行、不误停
+    # 2. 平台实际积分（达标自动停止 + deadline 配额都用它）
     #    target 在上面已按账号配置解析（与 ledger 共用，避免两套口径）
     pts = get_partner_points(session, account.get("Cookie___csrf", ""), logger)
     cur = pts.get("integral") if pts else None
@@ -119,6 +113,33 @@ def run_account(account: dict, debug: bool = False):
             + ledger.print_report(),
         )
         return {"name": name, "done": 0, "failed": 0, "skipped": "target_reached", "integral": cur}
+
+    # 2.5 每日目标：quota_mode=deadline 时按「还差多少分 / 还剩几天（含今天）」反推
+    #     今日所需首数；平台积分查询失败时用账本估算兜底。quota_mode=random 走旧随机。
+    _, period_end = ledger.period_bounds()
+    days_left = (period_end - date.today()).days + 1  # 含今天
+    if cur is not None:
+        remaining_pts = max(0, target - cur)
+    else:
+        remaining_pts = ledger.current_period_summary()["remaining_points"]
+    quota = pacing.daily_quota(remaining_points=remaining_pts, days_left=days_left)
+    config["_daily_quota"] = quota
+    quota_mode = str(pacing.cfg.get("quota_mode") or "deadline").lower()
+    if quota_mode == "deadline":
+        logger.info(
+            f"[{name}] 今日目标 {quota} 首"
+            f"（deadline：还差 {remaining_pts} 分 / 剩 {days_left} 天，"
+            f"均值间隔 ≈{pacing.expected_interval():.0f}s）"
+        )
+        cap = int(pacing.cfg.get("deadline_max", 20))
+        reachable = pacing.expected_points(cap) * days_left
+        if remaining_pts > reachable:
+            logger.warning(
+                f"[{name}] 剩余 {remaining_pts} 分 > 每日上限 {cap} 首可达的 ~{reachable:.0f} 分"
+                f"（剩 {days_left} 天），期末可能难以达标"
+            )
+    else:
+        logger.info(f"[{name}] 今日目标 {quota} 首（均值间隔 ≈{pacing.expected_interval():.0f}s）")
 
     # 3. 同日去重（先探测、快速失败）：账本已有今天完成记录 -> 不再向平台提交。
     #    同日重复评分调用会被平台批量拒（制造风控信号且白白烧 15s/首 的等待）；

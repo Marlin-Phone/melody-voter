@@ -99,3 +99,51 @@ def test_from_config_reads_humanize_block():
     assert from_config({}).enabled is True
     # 显式 false 时关闭
     assert from_config({"humanize": {"enabled": False}}).enabled is False
+
+
+def test_deadline_quota_basic_formula():
+    """deadline：还差 308 分 / 16 天，comment_prob 0.4 → ~12 首（精确值 12）。"""
+    p = Pacing(
+        {
+            "quota_mode": "deadline",
+            "deadline_jitter": 0,
+            "deadline_buffer": 1.0,
+        }
+    )
+    q = p.daily_quota(remaining_points=308, days_left=16)
+    # 308/16=19.25 分/天；解 3 + 1.4d = 19.25 → d=11.6 → ceil 12
+    assert q == 12, q
+
+
+def test_deadline_quota_jitter_and_bounds():
+    p = Pacing(
+        {"quota_mode": "deadline", "deadline_jitter": 1, "deadline_buffer": 1.05},
+        rng=random.Random(7),
+    )
+    vals = [p.daily_quota(remaining_points=308, days_left=16) for _ in range(200)]
+    assert all(11 <= v <= 15 for v in vals), (min(vals), max(vals))
+    assert len(set(vals)) > 1, "应带抖动，不能恒为固定值"
+    # 极端：剩 1 天差 320 分 → 不超过每日上限 20
+    assert p.daily_quota(remaining_points=320, days_left=1) <= 20
+    # 少量剩余 / 多天 → 至少 1 首（不返回 0，除非缺口为 0）
+    assert p.daily_quota(remaining_points=0, days_left=16) == 0
+
+
+def test_deadline_quota_simulate_reaches_target():
+    """按 deadline 配额逐日模拟（用期望积分），16 天后应能覆盖 320 分缺口。"""
+    p = Pacing(
+        {"quota_mode": "deadline", "deadline_jitter": 1, "deadline_buffer": 1.05},
+        rng=random.Random(3),
+    )
+    remaining = 308.0
+    days = 16
+    while days > 0 and remaining > 0:
+        q = p.daily_quota(remaining_points=remaining, days_left=days)
+        remaining -= p.expected_points(q)
+        days -= 1
+    assert remaining <= 0, f"模拟结束还差 {remaining:.1f} 分"
+
+
+def test_deadline_quota_fallback_to_random_without_args():
+    p = Pacing({"quota_mode": "deadline"}, rng=random.Random(3))
+    assert 2 <= p.daily_quota() <= 8
