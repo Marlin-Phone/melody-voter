@@ -217,6 +217,9 @@ def from_config(config: dict) -> Pacing:
         block.setdefault(
             "interval_median", (float(config["wait_time_min"]) + float(config["wait_time_max"])) / 2
         )
+    # 评论关闭时，配额估算不应把乐评分算进去（否则 deadline 配额会低估所需首数）
+    if config.get("enable_comment") is False:
+        block["comment_prob"] = 0.0
     return Pacing(block)
 
 

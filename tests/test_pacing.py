@@ -147,3 +147,10 @@ def test_deadline_quota_simulate_reaches_target():
 def test_deadline_quota_fallback_to_random_without_args():
     p = Pacing({"quota_mode": "deadline"}, rng=random.Random(3))
     assert 2 <= p.daily_quota() <= 8
+
+
+def test_comment_disabled_not_counted_in_deadline_estimate():
+    p = from_config({"enable_comment": False})
+    assert p.cfg["comment_prob"] == 0.0
+    # 308 分 / 16 天、无乐评：per_day=19.25 → (19.25-3)/1.0 → 17 首
+    assert p.daily_quota(remaining_points=308, days_left=16) >= 16
