@@ -1,9 +1,8 @@
 name: daily-sync
 
 on:
-  schedule:
-    # 每天 09:00 北京时间（GitHub cron 为 UTC：9:00+8 = 1:00 UTC）
-    - cron: '0 1 * * *'
+  # 2026-12-18 起迁移到 marlin-server 本地 crontab（家庭宽带出口）运行，
+  # GitHub Actions 定时已关闭，仅保留手动触发。
   workflow_dispatch: {}
 
 jobs:

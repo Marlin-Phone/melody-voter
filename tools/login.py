@@ -16,11 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import qrcode
 import requests
 
-from src.signer import weapi_encrypt
-
+# 2026-12-18：旧 weapi/type=1 二维码接口已被网易风控（返回 -462/8821
+# "请切换其他登录方式或升级新版本再试"），改用新版桌面端接口 + type=3
 API = {
-    "unikey": "https://music.163.com/weapi/login/qrcode/unikey",
-    "login": "https://music.163.com/weapi/login/qrcode/client/login",
+    "unikey": "https://interface.music.163.com/api/login/qrcode/unikey",
+    "login": "https://interface.music.163.com/api/login/qrcode/client/login",
 }
 CONFIG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "setting.json"
@@ -28,8 +28,7 @@ CONFIG_PATH = os.path.join(
 
 
 def fetch_unikey(session) -> str:
-    params = weapi_encrypt({"type": 1})
-    resp = session.post(API["unikey"], data=params, timeout=20).json()
+    resp = session.post(API["unikey"], data={"type": 3}, timeout=20).json()
     if resp.get("code") != 200 or not resp.get("unikey"):
         raise RuntimeError(f"获取 unikey 失败: {resp}")
     return resp["unikey"]
@@ -52,8 +51,7 @@ def wait_scan(session, unikey: str, timeout=120) -> str:
     """
     start = time.time()
     while time.time() - start < timeout:
-        params = weapi_encrypt({"key": unikey, "type": 1})
-        resp = session.post(API["login"], data=params, timeout=20).json()
+        resp = session.post(API["login"], data={"key": unikey, "type": 3}, timeout=20).json()
         code = resp.get("code")
         if code == 200:
             cookies = resp.get("data", {}).get("cookie", "")

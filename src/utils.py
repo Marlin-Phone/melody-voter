@@ -86,6 +86,10 @@ class Logger:
     def warn(self, msg: str):
         self._write("WARN", msg)
 
+    # 兼容 logging 风格调用（signer/tasks/points/main 中有 logger.warning(...)）
+    def warning(self, msg: str):
+        self.warn(msg)
+
     def error(self, msg: str):
         self._write("ERROR", msg)
 

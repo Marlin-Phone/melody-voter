@@ -46,7 +46,8 @@ def _post_interact(session, logger, work: dict, interact_type: str) -> bool:
         return False
     if resp.get("code") != 200:
         logger.warning(
-            f"听歌上报（{interact_type}）异常: {resp.get('message', resp.get('msg', ''))}"
+            f"听歌上报（{interact_type}）异常: code={resp.get('code')} "
+            f"{resp.get('message') or resp.get('msg', '')}"
         )
         return False
     logger.debug(f"听歌上报（{interact_type}）成功")
@@ -54,24 +55,23 @@ def _post_interact(session, logger, work: dict, interact_type: str) -> bool:
 
 
 def report_listen(session, logger, work: dict, pacing=None) -> None:
-    """上报一次完整播放：PLAY_START → 真实等待（≈歌曲时长）→ PLAY_END。
+    """上报一次完整播放：真实等待（≈歌曲时长）→ PLAY_END。
 
     2026-12-03 审查：原先只在额外任务里发一次瞬时 PLAY_END，服务端看到的是
-    「0 秒播完」；基础任务干脆不报。这里改成有头有尾、且 END 与评分之间隔了
-    真实时长。pacing 关闭时退化为旧的单发 PLAY_END（保持兼容）。
+    「0 秒播完」；基础任务干脆不报。这里改成先真实等待再发 PLAY_END。
+
+    2026-12-18 实测：interact/report 不接受 PLAY_START（返回 code=400
+    message=null；第三方 Go 协议注释也注明只有 PLAY_END），所以等待放在
+    上报之前——服务端看到的是「播完一次」，而不是「0 秒开始即结束」。
+    pacing 关闭时退化为旧的瞬时 PLAY_END（保持兼容）。
     """
     if pacing is None or not pacing.enabled:
         _post_interact(session, logger, work, "PLAY_END")
         return
-    started = _post_interact(session, logger, work, "PLAY_START")
     secs = pacing.play_seconds(work)
     logger.debug(f"播放等待 {secs:.0f}s")
     time.sleep(secs)
-    if started:
-        _post_interact(session, logger, work, "PLAY_END")
-    else:
-        # PLAY_START 不被接受时仍补一次 PLAY_END，保证评分前置条件存在
-        _post_interact(session, logger, work, "PLAY_END")
+    _post_interact(session, logger, work, "PLAY_END")
     # 曲终到点下评分之间的手速：真人不会 0 秒同步，但也不会隔几分钟
     time.sleep(random.uniform(0.8, 4.0))
 

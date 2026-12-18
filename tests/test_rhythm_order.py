@@ -76,7 +76,7 @@ def _run_two_songs(monkeypatch, interval_median=150.0):
     pacing = Pacing(
         {
             "interval_median": interval_median,
-            "interval_sigma": 0.75,
+            "interval_sigma": 0.05,
             "long_pause_prob": 0.0,
             "daily_min": 2,
             "daily_max": 2,
@@ -102,39 +102,47 @@ def _run_two_songs(monkeypatch, interval_median=150.0):
 
 
 def test_interval_belongs_between_songs_not_before_score(monkeypatch):
-    """两次播放之间必须有一次 ≥20s 的停顿；PLAY_END→评分之间不允许出现这种停顿。"""
-    events, result, _ = _run_two_songs(monkeypatch)
+    """两次播放之间必须有一次长间隔；PLAY_END→评分之间只允许小延迟。
+
+    2026-12-18：interact/report 只接受 PLAY_END（PLAY_START 被平台 400 拒绝），
+    所以每首的「听歌时长等待」在 PLAY_END 请求之前，事件序列改为：
+      sleep(播放) → play(PLAY_END) → sleep(点击) → score
+      → sleep(间隔) → sleep(播放) → play → sleep(点击) → score
+    """
+    events, result, _ = _run_two_songs(monkeypatch, interval_median=400.0)
     assert result["done"] == 2
 
-    # 事件序列：request(play) sleep(播放) request(play) sleep(点击) request(score)
-    #          sleep(间隔) request(play) sleep(播放) request(play) sleep(点击) request(score)
     play_idx = [i for i, (k, v) in enumerate(events) if k == "request" and v == "play"]
     score_idx = [i for i, (k, v) in enumerate(events) if k == "request" and v == "score"]
-    assert len(play_idx) == 4 and len(score_idx) == 2, events
+    assert len(play_idx) == 2 and len(score_idx) == 2, events
 
-    # 第一首：第二个 play（PLAY_END）到第一个 score 之间只有"点击延迟"这种小 sleep
-    between_end_and_score = [s for k, s in events[play_idx[1] + 1 : score_idx[0]] if k == "sleep"]
+    # PLAY_END → score 之间只有「点击延迟」这种小 sleep
+    between_end_and_score = [s for k, s in events[play_idx[0] + 1 : score_idx[0]] if k == "sleep"]
     assert between_end_and_score, "曲终到评分之间应有 1~4 秒的手速延迟"
     assert all(0.5 <= s <= 5.0 for s in between_end_and_score), (
         f"评分前的等待={between_end_and_score}，不应出现长间隔（间隔属于两首歌之间）"
     )
 
-    # 第一首 score 到第二首首个 play（PLAY_START）之间：恰好一次长间隔
+    # 第一首 score → 第二首 PLAY_END：一次间隔（~400s）+ 一次播放等待（60~150s）
     between_score_and_next_play = [
-        s for k, s in events[score_idx[0] + 1 : play_idx[2]] if k == "sleep"
+        s for k, s in events[score_idx[0] + 1 : play_idx[1]] if k == "sleep"
     ]
-    assert len(between_score_and_next_play) == 1, events
-    assert between_score_and_next_play[0] >= 20.0, (
-        f"两首之间的间隔只有 {between_score_and_next_play[0]:.1f}s，太短"
-    )
+    assert len(between_score_and_next_play) == 2, events
+    long_one = max(between_score_and_next_play)
+    listen_one = min(between_score_and_next_play)
+    assert long_one >= 200.0, f"两首之间的间隔只有 {long_one:.1f}s，太短"
+    assert 60.0 <= listen_one <= 150.0, f"第二首的播放等待={listen_one:.1f}s 不在播放区间"
 
 
 def test_first_song_has_no_leading_pause(monkeypatch):
-    """本轮第一首之前不产生既有间隔（开场不该先干坐几分钟）。"""
-    events, _, _ = _run_two_songs(monkeypatch)
+    """本轮第一首之前不应有「两首之间的间隔」，只允许听歌时长的等待。"""
+    events, _, _ = _run_two_songs(monkeypatch, interval_median=400.0)
     first_play = next(i for i, (k, v) in enumerate(events) if k == "request" and v == "play")
     leading_sleeps = [s for k, s in events[:first_play] if k == "sleep"]
-    assert leading_sleeps == [], f"第一首之前出现了等待 {leading_sleeps}"
+    assert len(leading_sleeps) == 1, f"第一首之前出现意外等待 {leading_sleeps}"
+    assert 60.0 <= leading_sleeps[0] <= 150.0, (
+        f"第一首前的等待应为播放时长（60~150s），实际 {leading_sleeps[0]:.1f}s"
+    )
 
 
 def test_sign_itself_does_not_sleep(monkeypatch):
